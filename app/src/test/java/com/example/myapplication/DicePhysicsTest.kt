@@ -85,6 +85,30 @@ class DicePhysicsTest {
     }
 
     @Test
+    fun portraitTrayUsesTheAvailableHeight() {
+        val settings = DiceSettings(1, 6, 0, DiceMaterial.Plastic, true, true, List(6) { 0.5f })
+        val short = TrayProjection(400f, 450f, settings)
+        val tall = TrayProjection(400f, 850f, settings)
+        assertTrue(tall.tray.depth > short.tray.depth + 3f)
+        assertTrue(tall.tray.width > 5f)
+    }
+
+    @Test
+    fun poweredBoostSpinsFasterAndStillSettlesOnTheSampledFace() {
+        val mesh = dieMeshes.getValue(6)
+        val tray = TraySize(7f, 13f)
+        val start = restingDice(1, mesh)
+        val boost = DicePhysics(mesh, tray, start, Random(5), boosted = true).advance(0f)
+        val powered = DicePhysics(mesh, tray, start, Random(5), boosted = true, power = 1).record(listOf(4))
+        assertTrue(powered.sample(0f, 0f).spin > boost.spin * 1.65f)
+
+        val landed = powered.sample(5f, 4f)
+        assertTrue(landed.finished)
+        assertEquals(0f, landed.spin, 0f)
+        assertEquals(4, mesh.resultFace(landed.poses.single().rotation).number)
+    }
+
+    @Test
     fun meetingDiceChangeEachOthersTrajectory() {
         val mesh = dieMeshes.getValue(6)
         val start = restingDice(2, mesh)

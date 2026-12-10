@@ -7,7 +7,7 @@ internal data class TraySize(val width: Float, val depth: Float, val backInset: 
     val back: Float get() = depth / 2 - backInset
 }
 internal data class DiePose(val position: Vec3, val rotation: Rotation)
-internal data class DiceFrame(val poses: List<DiePose>, val impact: Float, val finished: Boolean)
+internal data class DiceFrame(val poses: List<DiePose>, val impact: Float, val finished: Boolean, val spin: Float = 0f)
 
 internal class DiceThrow(private val frames: List<DiceFrame>, private val turns: List<Rotation>) {
     fun sample(seconds: Float, previousSeconds: Float): DiceFrame {
@@ -24,7 +24,7 @@ internal class DiceThrow(private val frames: List<DiceFrame>, private val turns:
         }
         val from = ((previousSeconds * HZ).toInt() + 1).coerceAtLeast(0)
         val impact = (from..index).maxOfOrNull { frames[it].impact } ?: 0f
-        return DiceFrame(poses, impact, index == frames.lastIndex)
+        return DiceFrame(poses, impact, index == frames.lastIndex, frames[index].spin)
     }
 
     companion object {
@@ -49,7 +49,8 @@ internal class DicePhysics(
     private val tray: TraySize,
     initial: List<DiePose>,
     random: Random = Random,
-    boosted: Boolean = false
+    boosted: Boolean = false,
+    power: Int = 0
 ) {
     private class Body(pose: DiePose) {
         var position = pose.position
@@ -94,6 +95,11 @@ internal class DicePhysics(
             body.spin = (Vec3(random.nextFloat() - 0.5f, random.nextFloat() - 0.5f,
                 (random.nextFloat() - 0.5f) * 0.8f) + (Vec3.Z cross direction) * 0.35f).unit() *
                 ((19f + random.nextFloat() * 14) * boost)
+            if (power > 0) {
+                val rate = 72f + power.coerceAtMost(6) * 9f + random.nextFloat() * 12f
+                val axis = (Vec3.Z + spread * 0.4f).unit()
+                body.spin = axis * (rate * if (random.nextBoolean()) 1f else -1f)
+            }
         }
     }
 
@@ -118,7 +124,8 @@ internal class DicePhysics(
             step()
             accumulated -= STEP
         }
-        return DiceFrame(bodies.map(Body::pose), impact, bodies.all { it.settleTime >= SETTLE_DURATION })
+        return DiceFrame(bodies.map(Body::pose), impact, bodies.all { it.settleTime >= SETTLE_DURATION },
+            bodies.maxOfOrNull { it.spin.length() } ?: 0f)
     }
 
     private fun step() {

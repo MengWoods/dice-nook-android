@@ -4,9 +4,9 @@ Roll dice and explore probability on Android.
 
 ## Play
 
-- Tap the tray to roll. The 3D dice tumble, bounce off the tray and each other, and clatter on impact. Tap again while the dice are moving to toss them harder from where they are. The app shows and counts the result once they settle.
-- In **Settings**, choose 1–6 dice, a shape from D4 to D20, a dice size, a color, and a plastic, wood, or metal finish. Each material has its own impact sound. D6 supports pips or numbers. The app saves your settings.
-- Choose **Full screen** above the tray to hide the tabs and system bars. Tap **Exit full screen**, press Back, or hold the tray to exit.
+- Tap the tray to roll. The 3D dice tumble, bounce off the tray and each other, and clatter on impact. Tap again while the dice are moving to toss them harder from where they are. Fast taps trigger a high-speed spin with a whirring sound. The effects build from Boost at 10 taps to Fire at 20 and Rocket at 30, with another burst every 10 taps. The app shows and counts the result once the dice settle.
+- In **Settings**, choose 1–6 dice, a shape from D4 to D20, an adjustable dice size and view angle, a color, and a plastic, wood, metal, ice, or glass finish. Each material has its own impact sound. D6 supports pips or numbers. The app saves your settings.
+- Tap the fullscreen icon above the tray to hide the tabs and system bars. Tap the exit icon, press Back, or hold the tray to exit. The fullscreen and settings icons work during a roll.
 
 ## Explore
 

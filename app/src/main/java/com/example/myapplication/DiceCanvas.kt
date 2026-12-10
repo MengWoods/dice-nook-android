@@ -23,41 +23,72 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
-private const val FLOOR_TILT = 0.86f
-private const val VERTICAL_TILT = 0.51f
-private val camera = Vec3(0f, -VERTICAL_TILT, FLOOR_TILT)
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import kotlin.math.cos
+import kotlin.math.sin
+
 private val light = Vec3(-0.45f, -0.5f, 0.9f).unit()
 
-internal class TrayProjection(width: Float, height: Float, count: Int, diceSize: DiceSize) {
-    private val widthUnits = when (count) {
+private fun minimumTray(count: Int) = TraySize(
+    width = when (count) {
+        1 -> 3.4f
+        2 -> 4.8f
+        3, 4 -> 5.4f
+        else -> 7.5f
+    },
+    depth = if (count <= 2) 3.6f else 5.5f
+)
+
+internal class TrayProjection(width: Float, height: Float, settings: DiceSettings) {
+    private val elevation = Math.toRadians(settings.viewAngle.toDouble())
+    private val floorTilt = sin(elevation).toFloat()
+    private val verticalTilt = cos(elevation).toFloat()
+    val camera = Vec3(0f, -verticalTilt, floorTilt)
+    private val minimum = minimumTray(settings.count)
+    private val widthUnits = when (settings.count) {
         1 -> 7.4f
         2 -> 8.5f
         3, 4 -> 9.5f
         else -> 12f
     }
-    val scale = minOf(width / widthUnits, height / 10f) * diceSize.zoom
-    val tray = TraySize(
-        width / scale - 0.74f,
-        height / (scale * FLOOR_TILT) - 2.45f,
-        backInset = 0.65f
+    val scale = minOf(
+        minOf(width / widthUnits, height / 10f) * settings.zoom,
+        width / (minimum.width + 0.74f),
+        height / (minimum.depth * floorTilt + 4f * verticalTilt + 0.6f)
     )
-    private val origin = Offset(width / 2, height / 2 + scale * 0.55f)
+    private val origin = Offset(width / 2, height / 2 + scale * verticalTilt * 2f)
 
-    fun vector(v: Vec3) = Offset(v.x * scale, (-v.y * FLOOR_TILT - v.z * VERTICAL_TILT) * scale)
+    fun vector(v: Vec3) = Offset(v.x * scale, (-v.y * floorTilt - v.z * verticalTilt) * scale)
     fun project(v: Vec3) = origin + vector(v)
 
-    fun keepBelowTop(pose: DiePose, vertices: List<Vec3>, topMargin: Float): DiePose {
-        val top = vertices.minOf { project(pose.rotation.apply(it) + pose.position).y }
-        if (top >= topMargin) return pose
-        // High bounces can cross the projected edge even inside the physical tray.
+    val tray = TraySize(
+        width / scale - 0.74f,
+        (height / scale - 4f * verticalTilt - 0.6f) / floorTilt
+    )
+
+    fun fitView(pose: DiePose, vertices: List<Vec3>, margin: Float, width: Float, height: Float): DiePose {
+        val corners = vertices.map { project(pose.rotation.apply(it) + pose.position) }
+        val left = corners.minOf { it.x }
+        val right = corners.maxOf { it.x }
+        val top = corners.minOf { it.y }
+        val bottom = corners.maxOf { it.y }
+        val dx = (margin - left).coerceAtLeast(0f) - (right - width + margin).coerceAtLeast(0f)
+        val dy = (margin - top).coerceAtLeast(0f) - (bottom - height + margin).coerceAtLeast(0f)
         return pose.copy(position = pose.position.copy(
-            y = pose.position.y - (topMargin - top) / (scale * FLOOR_TILT)
+            x = pose.position.x + dx / scale,
+            y = pose.position.y - dy / (scale * floorTilt)
         ))
     }
 }
 
 @Composable
-internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSize: (IntSize) -> Unit) {
+internal fun DiceCanvas(
+    settings: DiceSettings,
+    poses: () -> List<DiePose>,
+    effect: () -> DiceEffect?,
+    onSize: (IntSize) -> Unit
+) {
     val mesh = dieMeshes.getValue(settings.sides)
     val (vertices, surfaces) = mesh.bevel
     val accent = diceColors[settings.color]
@@ -65,6 +96,8 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
         DiceMaterial.Plastic -> accent
         DiceMaterial.Wood -> lerp(Color(0xFF885931), accent, 0.38f)
         DiceMaterial.Metal -> lerp(Color(0xFF9AA7B1), accent, 0.25f)
+        DiceMaterial.Ice -> lerp(Color(0xFF9ADFFF), accent, 0.17f)
+        DiceMaterial.Glass -> lerp(Color(0xFFB2F6E8), accent, 0.30f)
     }
     val apexLabels = remember(mesh) {
         if (settings.sides == 4) mesh.vertices.mapIndexed { index, vertex ->
@@ -116,9 +149,9 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
     }
     Canvas(tray) {
         if (size.width < 1f || size.height < 1f) return@Canvas
-        val projection = TrayProjection(size.width, size.height, settings.count, settings.size)
+        val projection = TrayProjection(size.width, size.height, settings)
         val topMargin = minOf(8.dp.toPx(), size.height * 0.08f)
-        val currentPoses = poses().map { projection.keepBelowTop(it, vertices, topMargin) }
+        val currentPoses = poses().map { projection.fitView(it, vertices, topMargin, size.width, size.height) }
 
         for (pose in currentPoses) {
             val lift = (pose.position.z - mesh.floorHeight(pose.rotation)).coerceAtLeast(0f)
@@ -130,6 +163,19 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
             ), radius = radius, center = shadow)
         }
 
+        effect()?.let { streak ->
+            clipRect {
+                currentPoses.forEachIndexed { index, pose ->
+                    val center = projection.project(pose.position)
+                    val previous = streak.previous.getOrNull(index)?.let {
+                        projection.project(projection.fitView(it, vertices, topMargin, size.width, size.height).position)
+                    } ?: center
+                    drawDiceEffect(center, center - previous, projection.scale, streak, index)
+                }
+            }
+        }
+
+        val camera = projection.camera
         val visible = currentPoses.flatMap { pose ->
             val corners = vertices.map { pose.rotation.apply(it) + pose.position }
             surfaces.mapNotNull { face ->
@@ -157,6 +203,17 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
                 DiceMaterial.Wood -> Brush.linearGradient(listOf(
                     color.shaded(0.63f + illumination * 0.49f),
                     color.shaded(0.49f + illumination * 0.43f)), top, bottom)
+                DiceMaterial.Ice -> Brush.linearGradient(listOf(
+                    lerp(color, Color.White, illumination * 0.62f),
+                    color.shaded(0.7f + illumination * 0.36f),
+                    lerp(color, Color.White, illumination * 0.3f)), top, bottom)
+                DiceMaterial.Glass -> Brush.linearGradient(
+                    0f to color.shaded(0.6f + illumination * 0.3f),
+                    0.14f to lerp(color, Color.White, illumination * 0.72f),
+                    0.32f to color.shaded(0.58f + illumination * 0.47f),
+                    0.78f to color.shaded(0.72f + illumination * 0.3f),
+                    1f to lerp(color, Color.White, illumination * 0.52f),
+                    start = top, end = bottom)
                 DiceMaterial.Metal -> {
                     val steel = color.shaded(0.39f + illumination * 0.68f)
                     Brush.linearGradient(0f to steel.shaded(0.78f),
@@ -206,7 +263,7 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
             canvas.concat(transform)
             paint.color = when (settings.material) {
                 DiceMaterial.Wood -> android.graphics.Color.rgb(255, 239, 209)
-                DiceMaterial.Plastic, DiceMaterial.Metal -> android.graphics.Color.rgb(30, 30, 32)
+                else -> android.graphics.Color.rgb(30, 30, 32)
             }
             if (settings.sides == 4) {
                 val original = mesh.faces.first { it.number == face.number }
@@ -249,6 +306,46 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
                 }
             }
             canvas.restore()
+        }
+    }
+}
+
+internal data class DiceEffect(val tier: Int, val time: Float, val previous: List<DiePose>)
+
+private fun DrawScope.drawDiceEffect(
+    center: Offset,
+    motion: Offset,
+    scale: Float,
+    effect: DiceEffect,
+    dieIndex: Int
+) {
+    val tier = effect.tier
+    val accent = when (tier) {
+        1 -> Color(0xFF82EFFF)
+        2 -> Color(0xFFFF6829)
+        3 -> Color(0xFF8BAAFF)
+        else -> Color.hsv(((tier % 12) * 47f) % 360f, 0.55f, 1f)
+    }
+    if (tier >= 3) {
+        drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.45f), Color.Transparent),
+            center, scale * 1.75f), scale * 1.75f, center)
+    }
+    val direction = if (motion.getDistance() > scale * 0.025f) motion / motion.getDistance()
+        else Offset(0.65f, -0.76f)
+    val cross = Offset(-direction.y, direction.x)
+    val particleCount = 7 + tier.coerceAtMost(7) * 3
+    for (i in 0 until particleCount) {
+        val life = (effect.time * (2f + tier.coerceAtMost(5) * 0.35f) + i * 0.618f + dieIndex * 0.27f) % 1f
+        val tail = (0.32f + life * (1f + tier.coerceAtMost(6) * 0.41f)) * scale
+        val drift = sin(i * 2.4f + life * 3f) * scale * (0.18f + life * 0.67f)
+        val point = center - direction * tail + cross * drift
+        val opacity = (1f - life) * 0.85f
+        val color = if (i % 3 == 0) lerp(accent, Color.White, 0.7f) else accent
+        if (tier == 2) {
+            drawCircle(color.copy(alpha = opacity), scale * (0.05f + life * 0.15f), point)
+        } else {
+            drawLine(color.copy(alpha = opacity), point, point - direction * (scale * (0.16f + life * 0.25f)),
+                strokeWidth = scale * (1.05f - life) * 0.095f)
         }
     }
 }

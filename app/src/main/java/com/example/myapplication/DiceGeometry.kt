@@ -111,7 +111,8 @@ internal class DieMesh(points: List<Vec3>, sides: Int) {
     }
 
     val bevel: Pair<List<Vec3>, List<DieFace>> by lazy {
-        val inset = if (faces.size == 6) 0.12f else 0.09f
+        if (faces.size == 6) return@lazy roundedCube()
+        val inset = 0.09f
         val rounded = faces.flatMap { face ->
             face.indices.map { index -> vertices[index] * (1 - inset) + face.center * inset }
         }
@@ -119,6 +120,35 @@ internal class DieMesh(points: List<Vec3>, sides: Int) {
             val original = faces.firstOrNull { (surface.normal dot it.normal) > 0.99999f }
             if (original == null) surface else surface.copy(number = original.number, right = original.right)
         }
+    }
+
+    private fun roundedCube(): Pair<List<Vec3>, List<DieFace>> {
+        val points = mutableListOf<Vec3>()
+        val patches = mutableListOf<DieFace>()
+        val half = abs(vertices.first().x)
+        val radius = half * 0.27f
+        val core = half - radius
+        val grid = listOf(-half, -core - radius * 0.48f, -core, core, core + radius * 0.48f, half)
+        for (face in faces) {
+            val up = face.normal cross face.right
+            val start = points.size
+            for (v in grid) for (u in grid) {
+                val flat = face.center + face.right * u + up * v
+                val inner = Vec3(flat.x.coerceIn(-core, core), flat.y.coerceIn(-core, core),
+                    flat.z.coerceIn(-core, core))
+                points += inner + (flat - inner).unit() * radius
+            }
+            for (row in 0 until grid.lastIndex) for (column in 0 until grid.lastIndex) {
+                val index = start + row * grid.size + column
+                val indices = listOf(index, index + 1, index + grid.size + 1, index + grid.size)
+                val center = indices.fold(Vec3.Zero) { sum, i -> sum + points[i] } * 0.25f
+                val normal = ((points[indices[2]] - points[indices[0]]) cross
+                    (points[indices[3]] - points[indices[1]])).unit()
+                val number = if (row == 2 && column == 2) face.number else 0
+                patches += DieFace(indices, center, normal, face.right, number)
+            }
+        }
+        return points to patches
     }
 }
 

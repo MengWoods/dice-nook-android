@@ -3,6 +3,7 @@ package com.example.myapplication
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -21,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -36,6 +39,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 internal val mint = Color(0xFFA8F0CB)
@@ -57,11 +61,10 @@ class MainActivity : ComponentActivity() {
             AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
         ).build()
-        impacts = mapOf(
-            DiceMaterial.Plastic to soundPool.load(this, R.raw.dice_impact, 1),
-            DiceMaterial.Wood to soundPool.load(this, R.raw.dice_wood, 1),
-            DiceMaterial.Metal to soundPool.load(this, R.raw.dice_metal, 1)
-        )
+        impacts = DiceMaterial.entries.associateWith { soundPool.load(this, it.impactSound, 1) }
+        val spinSound = soundPool.load(this, R.raw.dice_spin, 1)
+        val streakSounds = intArrayOf(R.raw.dice_boost, R.raw.dice_fire, R.raw.dice_rocket)
+            .map { soundPool.load(this, it, 1) }
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         val prefs = getSharedPreferences("dice", MODE_PRIVATE)
@@ -71,7 +74,12 @@ class MainActivity : ComponentActivity() {
             color = prefs.getInt("color", 0).coerceIn(diceColors.indices),
             material = DiceMaterial.entries.firstOrNull { it.name == prefs.getString("material", null) }
                 ?: DiceMaterial.Plastic,
-            size = DiceSize.entries.firstOrNull { it.name == prefs.getString("size", null) } ?: DiceSize.Large,
+            zoom = prefs.getFloat("zoom", when (prefs.getString("size", null)) {
+                "Small" -> 0.88f
+                "Medium" -> 1f
+                else -> 1.14f
+            }).coerceIn(diceZoomRange),
+            viewAngle = prefs.getFloat("viewAngle", 78f).coerceIn(diceViewRange),
             pips = prefs.getBoolean("pips", true),
             sound = prefs.getBoolean("sound", true),
             weights = prefs.getString("weights", null)?.split(",").orEmpty().mapNotNull { it.toFloatOrNull() }
@@ -85,10 +93,17 @@ class MainActivity : ComponentActivity() {
                 }, onSound = { material, impact ->
                     val volume = (impact / 12f).coerceIn(0.12f, 0.9f)
                     soundPool.play(impacts.getValue(material), volume, volume, 1, 0, 0.88f + Random.nextFloat() * 0.24f)
+                }, onStreakSound = { tier ->
+                    soundPool.play(streakSounds[(tier - 1).coerceAtMost(streakSounds.lastIndex)],
+                        0.65f, 0.65f, 2, 0, 1f + ((tier - 3).coerceIn(0, 4) * 0.08f))
+                }, startSpinSound = {
+                    val stream = soundPool.play(spinSound, 0.30f, 0.30f, 2, -1, 1f)
+                    ({ soundPool.stop(stream) })
                 }) { settings ->
                     prefs.edit().putInt("count", settings.count).putInt("sides", settings.sides)
                         .putInt("color", settings.color).putString("material", settings.material.name)
-                        .putString("size", settings.size.name).putBoolean("pips", settings.pips)
+                        .putFloat("zoom", settings.zoom).putFloat("viewAngle", settings.viewAngle)
+                        .putBoolean("pips", settings.pips)
                         .putBoolean("sound", settings.sound)
                         .putString("weights", settings.weights.joinToString(",")).apply()
                 }
@@ -102,13 +117,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal enum class DiceMaterial(val label: String) {
-    Plastic("Plastic"), Wood("Wood"), Metal("Metal")
+internal enum class DiceMaterial(val label: String, val impactSound: Int) {
+    Plastic("Plastic", R.raw.dice_impact),
+    Wood("Wood", R.raw.dice_wood),
+    Metal("Metal", R.raw.dice_metal),
+    Ice("Ice", R.raw.dice_ice),
+    Glass("Glass", R.raw.dice_glass)
 }
 
-internal enum class DiceSize(val label: String, val zoom: Float) {
-    Small("Small", 0.88f), Medium("Medium", 1f), Large("Large", 1.14f)
-}
+private val diceZoomRange = 0.75f..2f
+private val diceViewRange = 60f..90f
+private const val STREAK_GAP_MS = 1_500L
+internal const val TAPS_PER_EFFECT = 10
 
 internal data class DiceSettings(
     val count: Int,
@@ -118,7 +138,8 @@ internal data class DiceSettings(
     val pips: Boolean,
     val sound: Boolean,
     val weights: List<Float>,
-    val size: DiceSize = DiceSize.Large
+    val zoom: Float = 1.14f,
+    val viewAngle: Float = 78f
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -127,6 +148,8 @@ private fun DiceApp(
     initial: DiceSettings,
     onFullscreen: (Boolean) -> Unit,
     onSound: (DiceMaterial, Float) -> Unit,
+    onStreakSound: (Int) -> Unit,
+    startSpinSound: () -> (() -> Unit),
     save: (DiceSettings) -> Unit
 ) {
     var settings by remember {
@@ -144,8 +167,19 @@ private fun DiceApp(
     var result by remember { mutableStateOf(emptyList<Int>()) }
     val mesh = dieMeshes.getValue(settings.sides)
     var poses by remember(settings.count, settings.sides) { mutableStateOf(restingDice(settings.count, mesh)) }
+    var settledPoses by remember(settings.count, settings.sides) { mutableStateOf(poses) }
+    var previousPoses by remember { mutableStateOf(emptyList<DiePose>()) }
+    var effectTime by remember { mutableFloatStateOf(0f) }
+    var taps by remember { mutableIntStateOf(0) }
+    var lastTap by remember { mutableLongStateOf(0L) }
     var traySize by remember { mutableStateOf(IntSize.Zero) }
     var rolling by remember { mutableStateOf(false) }
+    var fastSpin by remember { mutableStateOf(false) }
+    val audibleSpin = rolling && fastSpin && settings.sound
+    DisposableEffect(audibleSpin) {
+        val stop = if (audibleSpin) startSpinSound() else null
+        onDispose { stop?.invoke() }
+    }
     var observations by remember { mutableStateOf(emptyList<List<Int>>()) }
     val scope = rememberCoroutineScope()
     var rollJob by remember { mutableStateOf<Job?>(null) }
@@ -153,6 +187,12 @@ private fun DiceApp(
     val update: (DiceSettings) -> Unit = { updated ->
         if (updated.count != settings.count || updated.sides != settings.sides || updated.weights != settings.weights) {
             observations = emptyList()
+            if (rolling) {
+                rollJob?.cancel()
+                rolling = false
+                poses = settledPoses
+                taps = 0
+            }
         }
         if (updated.count != settings.count || updated.sides != settings.sides) {
             result = emptyList()
@@ -163,14 +203,22 @@ private fun DiceApp(
     val roll: () -> Unit = {
         if (traySize.width > 0 && traySize.height > 0) {
             val boosted = rolling
+            val tappedAt = SystemClock.elapsedRealtime()
+            taps = if (boosted && tappedAt - lastTap <= STREAK_GAP_MS) taps + 1 else 1
+            lastTap = tappedAt
+            if (taps == 1) effectTime = 0f
+            val tier = taps / TAPS_PER_EFFECT
+            if (settings.sound && tier > 0 && taps % TAPS_PER_EFFECT == 0) onStreakSound(tier)
             rollJob?.cancel()
             rolling = true
+            previousPoses = poses
             val landed = rollDice(settings.count, odds)
-            val projection = TrayProjection(traySize.width.toFloat(), traySize.height.toFloat(), settings.count, settings.size)
+            val tray = TrayProjection(traySize.width.toFloat(), traySize.height.toFloat(), settings).tray
+            fastSpin = tier > 0
             val start = poses
             rollJob = scope.launch {
                 val replay = withContext(Dispatchers.Default) {
-                    DicePhysics(mesh, projection.tray, start, boosted = boosted)
+                    DicePhysics(mesh, tray, start, boosted = boosted, power = tier)
                         .record(landed) { ensureActive() }
                 }
                 val started = withFrameNanos { it }
@@ -179,13 +227,17 @@ private fun DiceApp(
                     val now = withFrameNanos { it }
                     val elapsed = (now - started) / 1_000_000_000f
                     val frame = replay.sample(elapsed, previous)
+                    if (tier > 0) effectTime += elapsed - previous
+                    fastSpin = tier > 0 && frame.spin > 28f
                     previous = elapsed
+                    previousPoses = poses
                     poses = frame.poses
                     if (settings.sound && frame.impact > 1.8f && now - lastSound > 48_000_000L) {
                         onSound(settings.material, frame.impact)
                         lastSound = now
                     }
                 } while (!frame.finished)
+                settledPoses = poses
                 result = landed
                 observations = (observations + listOf(landed)).takeLast(10_000)
                 rolling = false
@@ -202,11 +254,11 @@ private fun DiceApp(
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("Dice Nook", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    FilledTonalButton(onClick = { menu = true }, enabled = !rolling) { Text("Settings") }
+                    DiceIconButton(R.drawable.ic_dice_settings, "Settings") { menu = true }
                 }
                 PrimaryTabRow(selectedTabIndex = if (explore) 1 else 0) {
                     Tab(selected = !explore, onClick = { explore = false }, text = { Text("Roll") })
-                    Tab(selected = explore, onClick = { explore = true }, enabled = !rolling, text = { Text("Explore") })
+                    Tab(selected = explore, onClick = { explore = true }, text = { Text("Explore") })
                 }
             }
             if (explore && !fullscreen) {
@@ -230,9 +282,11 @@ private fun DiceApp(
                             Text(if (custom) "Custom odds" else "Fair odds", color = mint)
                         }
                     }
-                    FilledTonalButton(onClick = { fullscreen = !fullscreen }, enabled = !rolling) {
-                        Text(if (fullscreen) "Exit full screen" else "Full screen")
-                    }
+                    if (fullscreen) DiceIconButton(R.drawable.ic_dice_settings, "Settings") { menu = true }
+                    DiceIconButton(
+                        if (fullscreen) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen,
+                        if (fullscreen) "Exit full screen" else "Full screen"
+                    ) { fullscreen = !fullscreen }
                 }
                 Box(
                     Modifier.fillMaxWidth().weight(1f)
@@ -245,7 +299,10 @@ private fun DiceApp(
                             onClick = roll
                         )
                 ) {
-                    DiceCanvas(settings, { poses }) { traySize = it }
+                    DiceCanvas(settings, { poses }, {
+                        if (rolling && taps >= TAPS_PER_EFFECT) DiceEffect(taps / TAPS_PER_EFFECT, effectTime, previousPoses)
+                        else null
+                    }) { traySize = it }
                 }
                 Column(Modifier.fillMaxWidth().heightIn(min = if (fullscreen) 60.dp else 84.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -273,9 +330,12 @@ private fun DiceApp(
                 Choices("Shape", diceSides, settings.sides, { "D$it" }) {
                     if (it != settings.sides) update(settings.copy(sides = it, weights = List(it) { 0.5f }))
                 }
-                Choices("Size", DiceSize.entries, settings.size, DiceSize::label) {
-                    update(settings.copy(size = it))
-                }
+                Text("Size · ${(settings.zoom * 100).roundToInt()}%")
+                Slider(settings.zoom, { update(settings.copy(zoom = it)) }, valueRange = diceZoomRange,
+                    modifier = Modifier.semantics { contentDescription = "Dice size" })
+                Text("View angle · ${settings.viewAngle.roundToInt()}°")
+                Slider(settings.viewAngle, { update(settings.copy(viewAngle = it)) }, valueRange = diceViewRange,
+                    modifier = Modifier.semantics { contentDescription = "Dice view angle" })
                 Choices("Material", DiceMaterial.entries, settings.material, DiceMaterial::label) {
                     update(settings.copy(material = it))
                 }
@@ -292,9 +352,20 @@ private fun DiceApp(
                     Text("Roll sound")
                     Switch(checked = settings.sound, onCheckedChange = { update(settings.copy(sound = it)) })
                 }
-                OutlinedButton(onClick = { menu = false; explore = true }) { Text("Edit odds") }
+                OutlinedButton(onClick = {
+                    menu = false
+                    fullscreen = false
+                    explore = true
+                }) { Text("Edit odds") }
             }
         }
+    }
+}
+
+@Composable
+private fun DiceIconButton(icon: Int, label: String, onClick: () -> Unit) {
+    FilledTonalIconButton(onClick = onClick) {
+        Icon(painterResource(icon), contentDescription = label)
     }
 }
 
