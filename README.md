@@ -6,8 +6,7 @@ Roll dice and explore probability on Android.
 
 - Tap the tray to roll. The 3D dice tumble, bounce off the tray and each other, and clatter on impact. Tap again while the dice are moving to toss them harder from where they are. The app shows and counts the result once they settle.
 - In **Settings**, choose 1–6 dice, a shape from D4 to D20, a dice size, a color, and a plastic, wood, or metal finish. Each material has its own impact sound. D6 supports pips or numbers. The app saves your settings.
-
-- Choose **Full screen** in **Settings** to hide the menu and system bars. Press Back or hold the tray to exit.
+- Choose **Full screen** above the tray to hide the tabs and system bars. Tap **Exit full screen**, press Back, or hold the tray to exit.
 
 ## Explore
 
@@ -20,3 +19,11 @@ Roll dice and explore probability on Android.
 Open this folder in Android Studio. Select an emulator or connected Android phone and press **Run ▶**.
 
 To test and build from a terminal, run `./gradlew :app:testDebugUnitTest :app:assembleDebug`. Gradle writes the APK to `app/build/outputs/apk/debug/app-debug.apk`.
+
+
+## Download a test APK
+
+Each push to `main` runs the unit tests and builds a debug APK. Sign in to GitHub,
+open [Build debug APK](https://github.com/MengWoods/dice-nook-android/actions/workflows/debug-apk.yml),
+select the latest successful run, and download **app-debug.apk** under **Artifacts**.
+You can also start a build with **Run workflow**.

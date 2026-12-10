@@ -36,11 +36,24 @@ internal class TrayProjection(width: Float, height: Float, count: Int, diceSize:
         else -> 12f
     }
     val scale = minOf(width / widthUnits, height / 10f) * diceSize.zoom
-    val tray = TraySize(width / scale - 0.74f, height / (scale * FLOOR_TILT) - 2.45f)
+    val tray = TraySize(
+        width / scale - 0.74f,
+        height / (scale * FLOOR_TILT) - 2.45f,
+        backInset = 0.65f
+    )
     private val origin = Offset(width / 2, height / 2 + scale * 0.55f)
 
     fun vector(v: Vec3) = Offset(v.x * scale, (-v.y * FLOOR_TILT - v.z * VERTICAL_TILT) * scale)
     fun project(v: Vec3) = origin + vector(v)
+
+    fun keepBelowTop(pose: DiePose, vertices: List<Vec3>, topMargin: Float): DiePose {
+        val top = vertices.minOf { project(pose.rotation.apply(it) + pose.position).y }
+        if (top >= topMargin) return pose
+        // High bounces can cross the projected edge even inside the physical tray.
+        return pose.copy(position = pose.position.copy(
+            y = pose.position.y - (topMargin - top) / (scale * FLOOR_TILT)
+        ))
+    }
 }
 
 @Composable
@@ -104,7 +117,8 @@ internal fun DiceCanvas(settings: DiceSettings, poses: () -> List<DiePose>, onSi
     Canvas(tray) {
         if (size.width < 1f || size.height < 1f) return@Canvas
         val projection = TrayProjection(size.width, size.height, settings.count, settings.size)
-        val currentPoses = poses()
+        val topMargin = minOf(8.dp.toPx(), size.height * 0.08f)
+        val currentPoses = poses().map { projection.keepBelowTop(it, vertices, topMargin) }
 
         for (pose in currentPoses) {
             val lift = (pose.position.z - mesh.floorHeight(pose.rotation)).coerceAtLeast(0f)

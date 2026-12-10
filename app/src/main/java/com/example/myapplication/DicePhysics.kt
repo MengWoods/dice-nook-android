@@ -3,7 +3,9 @@ package com.example.myapplication
 import kotlin.math.*
 import kotlin.random.Random
 
-internal data class TraySize(val width: Float, val depth: Float)
+internal data class TraySize(val width: Float, val depth: Float, val backInset: Float = 0f) {
+    val back: Float get() = depth / 2 - backInset
+}
 internal data class DiePose(val position: Vec3, val rotation: Rotation)
 internal data class DiceFrame(val poses: List<DiePose>, val impact: Float, val finished: Boolean)
 
@@ -156,7 +158,7 @@ internal class DicePhysics(
                     x = body.position.x.coerceIn(-tray.width / 2 - vertices.minOf { it.x },
                         tray.width / 2 - vertices.maxOf { it.x }),
                     y = body.position.y.coerceIn(-tray.depth / 2 - vertices.minOf { it.y },
-                        tray.depth / 2 - vertices.maxOf { it.y }),
+                        tray.back - vertices.maxOf { it.y }),
                     z = -vertices.minOf { it.z }
                 )
                 continue
@@ -187,7 +189,7 @@ internal class DicePhysics(
         boundary(body, rotated, Vec3.X, -tray.width / 2, 0.62f)
         boundary(body, rotated, -Vec3.X, -tray.width / 2, 0.62f)
         boundary(body, rotated, Vec3.Y, -tray.depth / 2, 0.62f)
-        boundary(body, rotated, -Vec3.Y, -tray.depth / 2, 0.62f)
+        boundary(body, rotated, -Vec3.Y, -tray.back, 0.62f)
         return floor
     }
 
@@ -267,7 +269,7 @@ internal class DicePhysics(
     private fun fit(p: Vec3): Vec3 {
         val x = tray.width / 2 - 0.60f
         val y = tray.depth / 2 - 0.60f
-        return p.copy(x = p.x.coerceIn(-x, x), y = p.y.coerceIn(-y, y))
+        return p.copy(x = p.x.coerceIn(-x, x), y = p.y.coerceIn(-y, tray.back - 0.60f))
     }
 
     private fun support(vertices: List<Vec3>, direction: Vec3): Vec3 {

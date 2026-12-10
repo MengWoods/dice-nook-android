@@ -214,9 +214,25 @@ private fun DiceApp(
                     observations = (observations + List(runs) { rollDice(settings.count, odds) }).takeLast(10_000)
                 }, clear = { observations = emptyList() })
             } else {
-                if (!fullscreen) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${settings.count} × D${settings.sides}", color = muted)
-                    Text(if (custom) "Custom odds" else "Fair odds", color = mint)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (fullscreen) Modifier.windowInsetsPadding(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                        ).padding(horizontal = 12.dp) else Modifier),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (fullscreen) {
+                        Spacer(Modifier.weight(1f))
+                    } else {
+                        Column(Modifier.weight(1f)) {
+                            Text("${settings.count} × D${settings.sides}", color = muted)
+                            Text(if (custom) "Custom odds" else "Fair odds", color = mint)
+                        }
+                    }
+                    FilledTonalButton(onClick = { fullscreen = !fullscreen }, enabled = !rolling) {
+                        Text(if (fullscreen) "Exit full screen" else "Full screen")
+                    }
                 }
                 Box(
                     Modifier.fillMaxWidth().weight(1f)
@@ -276,10 +292,6 @@ private fun DiceApp(
                     Text("Roll sound")
                     Switch(checked = settings.sound, onCheckedChange = { update(settings.copy(sound = it)) })
                 }
-                OutlinedButton(onClick = { menu = false; explore = false; fullscreen = true }) {
-                    Text("Full screen")
-                }
-                Text("Press Back or hold the tray to exit full screen.", color = muted)
                 OutlinedButton(onClick = { menu = false; explore = true }) { Text("Edit odds") }
             }
         }
